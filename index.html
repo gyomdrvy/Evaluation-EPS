@@ -154,7 +154,7 @@ function scores(item) {
     + '</tr></thead><tbody>' + item.students.map(student => scoreRow(student,item.scale,maximum)).join('') + '</tbody></table></div>';
 }
 function pointInput(label,value,attributes = '') {
-  return '<input aria-label="' + safe(label) + '" type="number" min="0" max="20" step="0.01" inputmode="decimal" required value="' + value + '" ' + attributes + '>';
+  return '<input aria-label="' + safe(label) + '" type="number" min="0" max="20" step="any" inputmode="decimal" required value="' + value + '" ' + attributes + '>';
 }
 function rankRow(limit,score) {
   return '<div class="bar-row rank-row"><label>Jusqu’au rang <input type="number" min="1" step="1" inputmode="numeric" required data-limit value="' + limit + '"></label>'
@@ -205,7 +205,7 @@ function barèmes(item) {
     + '<p>Chaque palier s’applique jusqu’au rang indiqué, inclus. Les rangs suivants prennent les points du dernier champ.</p>'
     + '<div id="ranks" class="stack">' + scale.ranks.map(row => rankRow(row.limit,row.points)).join('') + '</div>'
     + '<button type="button" id="add-rank">+ Ajouter un palier</button><label class="bar-row">Rangs suivants' + pointInput('Points des rangs suivants',scale.other,'id="other"') + '</label></div>');
-  return '<form id="scale-form" class="stack"><div><h3>Points par niveau et par rang</h3><p>Modifie le maximum d’un domaine pour recalculer les points de ses niveaux ou de ses paliers.</p></div>'
+  return '<form id="scale-form" class="stack"><div><h3>Points par niveau et par rang</h3><p>Les points de chaque niveau et de chaque palier sont arrondis au dixième.</p></div>'
     + '<div class="grid">' + boxes.join('') + '</div><div class="actions"><button class="primary">Enregistrer le barème</button><strong id="scale-total" aria-live="polite"></strong></div></form>';
 }
 function studentPage(item) {
@@ -255,13 +255,13 @@ function render() {
   if (tab === 'scale') previewScale();
 }
 function readScale() {
-  const scale = {ranks:[],other:el('other').valueAsNumber};
+  const scale = {ranks:[],other:roundToTenth(el('other').valueAsNumber)};
   for (const [field] of categories) {
-    scale[field] = Array.from(content.querySelectorAll('[data-category="' + field + '"]'),input => input.valueAsNumber);
+    scale[field] = Array.from(content.querySelectorAll('[data-category="' + field + '"]'),input => roundToTenth(input.valueAsNumber));
   }
   scale.ranks = Array.from(content.querySelectorAll('.rank-row'),row => ({
     limit:row.querySelector('[data-limit]').valueAsNumber,
-    points:row.querySelector('[data-rank-points]').valueAsNumber
+    points:roundToTenth(row.querySelector('[data-rank-points]').valueAsNumber)
   })).sort((a,b) => a.limit - b.limit);
   return scale;
 }
@@ -379,6 +379,11 @@ document.addEventListener('change',async event => {
   }
   if (input.dataset.maximum) {
     applyMaximum(input);
+    return;
+  }
+  if (input.matches('[data-category],[data-rank-points],#other') && validScore(input.valueAsNumber)) {
+    input.value = roundToTenth(input.valueAsNumber);
+    previewScale();
     return;
   }
   if (input.id === 'history') {
