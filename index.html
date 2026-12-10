@@ -146,18 +146,71 @@ function rankRow(limit,score) {
   return '<div class="bar-row rank-row"><label>Jusqu’au rang <input type="number" min="1" step="1" inputmode="numeric" required data-limit value="' + limit + '"></label>'
     + pointInput('Points du palier',score,'data-rank-points') + '<button type="button" data-remove-rank aria-label="Retirer ce palier">×</button></div>';
 }
+const scaleFields = ['individual','collective','result','participation'];
+
+function maximumInput(field,label,value) {
+  return '<label class="bar-row">Maximum' + pointInput('Maximum – ' + label,value,'data-maximum="' + field + '"') + '</label>';
+}
+
+function redistributeMaxima(maxima, changedIndex, newMaximum) {
+  const available = 2000 - Math.round(newMaximum * 100);
+  const otherIndexes = maxima.map((_,index) => index).filter(index => index !== changedIndex);
+  const remainingWeight = otherIndexes.reduce((sum,index) => sum + Math.round(maxima[index] * 100),0);
+  const shares = otherIndexes.map(index => {
+    const weight = remainingWeight ? Math.round(maxima[index] * 100) : 1;
+    const exact = available * weight / (remainingWeight || otherIndexes.length);
+    return {index,cents:Math.floor(exact),fraction:exact - Math.floor(exact)};
+  });
+  const unassigned = available - shares.reduce((sum,share) => sum + share.cents,0);
+  shares.sort((a,b) => b.fraction - a.fraction);
+  const result = [...maxima];
+  result[changedIndex] = newMaximum;
+  shares.forEach((share,index) => {
+    result[share.index] = (share.cents + Number(index < unassigned)) / 100;
+  });
+  return result;
+}
+
+function applyMaximum(input) {
+  const oldMaxima = maxima(readScale());
+  if (!input.validity.valid || !validScore(input.valueAsNumber) || !oldMaxima.every(Number.isFinite)) {
+    if (oldMaxima.every(Number.isFinite)) previewScale();
+    else {
+      input.value = '';
+      message('Complète les points du barème avant de modifier un maximum.',true);
+    }
+    return;
+  }
+  const newMaxima = redistributeMaxima(oldMaxima,scaleFields.indexOf(input.dataset.maximum),input.valueAsNumber);
+  scaleFields.forEach((field,index) => {
+    if (oldMaxima[index] === newMaxima[index]) return;
+    const fields = field === 'result'
+      ? Array.from(content.querySelectorAll('[data-rank-points],#other'))
+      : Array.from(content.querySelectorAll('[data-category="' + field + '"]'));
+    const fallback = field === 'result'
+      ? fields.map((_,position) => 1 - position / fields.length)
+      : defaultScale()[field].map(value => value / Math.max(...defaultScale()[field]));
+    fields.forEach((pointField,position) => {
+      const ratio = oldMaxima[index] ? pointField.valueAsNumber / oldMaxima[index] : fallback[position];
+      pointField.value = round(ratio * newMaxima[index]);
+    });
+  });
+  previewScale();
+  message('');
+}
+
 function barèmes(item) {
   const scale = item.scale;
   const max = maxima(scale);
   const boxes = categories.map(([field,label,labels]) =>
-    '<div class="card stack"><h3>' + label + ' <small>/ ' + points.format(Math.max(...scale[field])) + '</small></h3>'
+    '<div class="card stack"><h3>' + label + '</h3>' + maximumInput(field,label,Math.max(...scale[field]))
     + labels.map((level,index) => '<label class="bar-row"><span class="badge" style="background:' + color(index,labels.length) + '">' + level + '</span>'
       + pointInput(label + ' ' + level,scale[field][index],'data-category="' + field + '"') + '</label>').join('') + '</div>');
-  boxes.splice(2,0,'<div class="card stack"><h3>Résultat <small>/ ' + points.format(max[2]) + '</small></h3>'
+  boxes.splice(2,0,'<div class="card stack"><h3>Résultat</h3>' + maximumInput('result','Résultat',max[2])
     + '<p>Chaque palier s’applique jusqu’au rang indiqué, inclus. Les rangs suivants prennent les points du dernier champ.</p>'
     + '<div id="ranks" class="stack">' + scale.ranks.map(row => rankRow(row.limit,row.points)).join('') + '</div>'
     + '<button type="button" id="add-rank">+ Ajouter un palier</button><label class="bar-row">Rangs suivants' + pointInput('Points des rangs suivants',scale.other,'id="other"') + '</label></div>');
-  return '<form id="scale-form" class="stack"><div><h3>Points par niveau et par rang</h3><p>Le maximum de chaque catégorie compte dans le total du barème.</p></div>'
+  return '<form id="scale-form" class="stack"><div><h3>Points par niveau et par rang</h3><p>Modifie le maximum d’un domaine pour rééquilibrer le barème sur 20. Tu peux aussi ajuster les points en détail.</p></div>'
     + '<div class="grid">' + boxes.join('') + '</div><div class="actions"><button class="primary">Enregistrer le barème</button><strong id="scale-total" aria-live="polite"></strong></div></form>';
 }
 function studentPage(item) {
@@ -187,12 +240,17 @@ function readScale() {
   return scale;
 }
 function previewScale() {
-  const combined = total(maxima(readScale()));
+  const scale = readScale();
+  const max = maxima(scale);
+  scaleFields.forEach((field,index) => {
+    const input = content.querySelector('[data-maximum="' + field + '"]');
+    if (Number.isFinite(max[index])) input.value = max[index];
+  });
+  const combined = total(max);
   const output = el('scale-total');
   output.textContent = Number.isFinite(combined) ? 'Total du barème ' + points.format(combined) + ' / 20' : 'Complétez tous les champs.';
   output.className = combined === 20 ? 'ok' : 'warning';
-  const scale = readScale();
-  const maxRankPoints = Math.max(scale.other,...scale.ranks.map(row => row.points));
+  const maxRankPoints = max[2];
   content.querySelectorAll('[data-rank-points],#other').forEach(input => {
     const value = input.valueAsNumber;
     input.style.background = maxRankPoints > 0 && Number.isFinite(value) && value >= 0
@@ -278,10 +336,14 @@ document.addEventListener('click',event => {
   if (button.id === 'restore') el('backup-file').click();
 });
 content.addEventListener('input',event => {
-  if (event.target.closest('#scale-form')) previewScale();
+  if (event.target.closest('#scale-form') && !event.target.hasAttribute('data-maximum')) previewScale();
 });
 document.addEventListener('change',async event => {
   const input = event.target;
+  if (input.dataset.maximum) {
+    applyMaximum(input);
+    return;
+  }
   if (input.id === 'history') {
     state.active = input.value;
     persist();
