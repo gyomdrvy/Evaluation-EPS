@@ -34,6 +34,8 @@ const el = id => document.getElementById(id);
 const content = el('content');
 const uid = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
 const points = new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2});
+const roundToTenth = value => Math.round(value * 10) / 10;
+const scorePoints = new Intl.NumberFormat('fr-FR',{maximumFractionDigits:1});
 const round = value => Math.round(value * 100) / 100;
 const total = values => round(values.reduce((sum,value) => sum + value,0));
 const safe = value => String(value).replace(/[&<>"']/g,char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
@@ -129,11 +131,11 @@ function scoreRow(student,scale,maximum) {
   return '<tr data-id="' + safe(student.id) + '"><th scope="row">' + safe(student.name) + '</th>'
     + categories.slice(0,2).map(([field,,labels]) => '<td>' + levelSelect(student,field,labels) + '</td>').join('')
     + '<td><input aria-label="Rang – ' + safe(student.name) + '" type="number" step="1" min="1" inputmode="numeric" data-field="rank" value="' + rank + '">' + rankScore + '</td>'
-    + '<td>' + levelSelect(student,'participation',participation) + '</td><td class="score">' + (gradeValue == null ? '—' : points.format(gradeValue) + ' / ' + points.format(maximum)) + '</td>'
+    + '<td>' + levelSelect(student,'participation',participation) + '</td><td class="score">' + (gradeValue == null ? '—' : scorePoints.format(gradeValue) + ' / ' + points.format(maximum)) + '</td>'
     + (maximum > 20 ? '<td class="score normalized-score">' + normalizedScore(gradeValue,maximum) + '</td>' : '') + '</tr>';
 }
 function normalizedScore(score,maximum) {
-  return score == null ? '—' : points.format(round(score * 20 / maximum)) + ' / 20';
+  return score == null ? '—' : scorePoints.format(score * 20 / maximum) + ' / 20';
 }
 function scores(item) {
   const max = maxima(item.scale);
@@ -175,13 +177,13 @@ function applyMaximum(input) {
     message('Saisis un maximum compris entre 0 et 20 points.',true);
     return;
   }
-  const newMaximum = input.valueAsNumber;
+  const newMaximum = roundToTenth(input.valueAsNumber);
   const reference = oldMaximum > 0 ? currentPoints : field === 'result'
     ? fields.map((_,position) => fields.length - position)
     : defaultScale()[field];
   const referenceMaximum = Math.max(...reference);
   fields.forEach((pointField,index) => {
-    pointField.value = round(reference[index] * newMaximum / referenceMaximum);
+    pointField.value = roundToTenth(reference[index] * newMaximum / referenceMaximum);
   });
   previewScale();
   message('');
@@ -371,7 +373,7 @@ document.addEventListener('change',async event => {
   }
   const gradeValue = grade(student,item.scale);
   const maximum = total(maxima(item.scale));
-  row.querySelector('.score').textContent = gradeValue == null ? '—' : points.format(gradeValue) + ' / ' + points.format(maximum);
+  row.querySelector('.score').textContent = gradeValue == null ? '—' : scorePoints.format(gradeValue) + ' / ' + points.format(maximum);
   const normalizedCell = row.querySelector('.normalized-score');
   if (normalizedCell) normalizedCell.textContent = normalizedScore(gradeValue,maximum);
   persist();
