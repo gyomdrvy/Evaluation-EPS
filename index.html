@@ -235,8 +235,19 @@ const teamColors = [
 function teamColorStyle(name) {
   const colorName = (name || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
     .replace(/^(?:(?:equipe|groupe)\s*[-:]\s*|(?:equipe|groupe|les|le|la)\s+)+/,'');
-  const match = teamColors.find(([pattern]) => pattern.test(colorName));
-  return match ? ' style="background:' + match[1] + ';color:' + match[2] + '"' : '';
+  const shade = colorName.match(/[\s-]+(clair(?:e)?s?|fonce(?:e)?s?)$/);
+  const baseColor = shade ? colorName.slice(0,shade.index) : colorName;
+  const match = teamColors.find(([pattern]) => pattern.test(baseColor));
+  if (!match) return '';
+  const [,background,foreground] = match;
+  if (shade?.[1].startsWith('fonce')) {
+    const dark = foreground === '#fff' ? '#17181b' : foreground;
+    return ' style="background:' + dark + ';color:#fff"';
+  }
+  if (shade) {
+    return ' style="background:' + background + ';background:color-mix(in srgb,' + background + ' 70%,white);color:' + foreground + '"';
+  }
+  return ' style="background:' + background + ';color:' + foreground + '"';
 }
 
 function teamPicker(student,teams) {
