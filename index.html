@@ -229,7 +229,16 @@ const teamColors = [
   [/^blanc(?:he)?s?$/, '#fff', '#303c3a'],
   [/^gri(?:s|ses?)$/, '#e5e7eb', '#3e4653'],
   [/^marrons?$/, '#eddfd3', '#674429'],
-  [/^turquoises?$/, '#d0f4ef', '#085b55']
+  [/^turquoises?$/, '#d0f4ef', '#085b55'],
+  [/^(?:fuchsia|fuschia|fushia)s?$/, '#ffc7ef', '#9c005e'],
+  [/^magentas?$/, '#f9c5ff', '#830487'],
+  [/^cora(?:il|ux)$/, '#ffd9cf', '#923122'],
+  [/^bordeaux$/, '#f2d1db', '#731536'],
+  [/^lilas$/, '#eddef8', '#634575'],
+  [/^beiges?$/, '#f2e7d5', '#634a31'],
+  [/^kakis?$/, '#e5e9c6', '#4e5624'],
+  [/^cyan(?:s)?$/, '#ccf5fb', '#095668'],
+  [/^bleu(?:e)?s?\s+marine$/, '#d3e2fb', '#152f60']
 ];
 
 function teamColorStyle(name) {
@@ -270,7 +279,9 @@ function teamPage(item) {
       + '<label class="bar-row">Niveau collectif<select name="collective" aria-label="Niveau collectif – ' + safe(name) + '"><option value="">Conserver</option>'
       + collectiveOptions + '</select></label>'
       + '<label class="bar-row">Classement<input name="rank" type="number" min="1" step="1" inputmode="numeric" placeholder="Conserver" aria-label="Rang – ' + safe(name) + '"></label>'
-      + '<button class="primary"' + (members.length ? '' : ' disabled') + '>Appliquer à l’équipe</button></form>';
+      + '<div class="actions"><button class="primary"' + (members.length ? '' : ' disabled') + '>Appliquer à l’équipe</button>'
+      + '<button type="button" class="warning" data-delete-team="' + safe(name) + '" aria-label="Supprimer l’équipe ' + safe(name)
+      + '">Supprimer l’équipe</button></div></form>';
   });
   const assignments = item.students.map(student =>
     '<tr><th scope="row">' + safe(student.name) + '</th><td>' + teamPicker(student,teams) + '</td></tr>').join('');
@@ -401,6 +412,20 @@ async function namesFromFile(file) {
 document.addEventListener('click',event => {
   const button = event.target.closest('button');
   if (!button) return;
+  if (button.hasAttribute('data-delete-team')) {
+    const item = current();
+    const team = button.dataset.deleteTeam;
+    if (!item.teams?.includes(team)) return;
+    if (!confirm('Supprimer l’équipe « ' + team + ' » ? Ses élèves conserveront leurs notes et passeront dans « Sans équipe ».')) return;
+    item.teams = item.teams.filter(name => name !== team);
+    item.students.forEach(student => {
+      if (student.team === team) student.team = null;
+    });
+    persist('Équipe supprimée.');
+    render();
+    el('team-name')?.focus();
+    return;
+  }
   if (button.hasAttribute('data-team-option')) {
     const item = current();
     const id = button.closest('[data-assign-team]').dataset.assignTeam;
