@@ -211,7 +211,7 @@ function barèmes(item) {
 function studentPage(item) {
   return '<div class="grid"><form id="rename" class="stack"><h3>Nom de l’évaluation</h3><label for="evaluation-name">Intitulé</label>'
     + '<input id="evaluation-name" required maxlength="120" value="' + safe(item.name) + '"><button>Renommer</button></form>'
-    + '<form id="import" class="stack"><h3>Importer des élèves</h3><label for="csv">Fichier CSV ou texte</label><input id="csv" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain">'
+    + '<form id="import" class="stack"><h3>Importer des élèves</h3><label for="csv">Fichier Excel, CSV ou texte</label><input id="csv" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain"><small>Pour Excel, place la liste sur la première feuille.</small>'
     + '<label for="names">Ou collez une liste depuis Excel</label><textarea id="names" rows="4" placeholder="Nom, prénom ou un nom complet par ligne"></textarea><button class="primary">Ajouter à l’évaluation</button></form></div>'
     + (item.students.length ? '<div class="table-wrap"><table><thead><tr><th>Élève</th><th>Action</th></tr></thead><tbody>'
       + item.students.map(student => '<tr><th scope="row">' + safe(student.name) + '</th><td><button data-remove-student="' + safe(student.id) + '" aria-label="Retirer ' + safe(student.name) + '">Retirer</button></td></tr>').join('') + '</tbody></table></div>' : '');
@@ -307,6 +307,12 @@ function parseNames(source) {
   }
   if (quoted) throw new Error('Un champ du CSV contient des guillemets non fermés.');
   rows.push([...row,field.trim()]);
+  return namesFromRows(rows);
+}
+
+function namesFromRows(rows) {
+  rows = rows.map(row => Array.from(row, value => String(value ?? '').trim())).filter(row => row.some(Boolean));
+  if (!rows.length) return [];
   const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const header = rows[0].map(normalize);
   const surname = header.findIndex(value => ['nom','nom de famille'].includes(value));
@@ -315,6 +321,41 @@ function parseNames(source) {
   if (surname >= 0 && given >= 0) return rows.slice(1).map(row => [row[surname],row[given]].filter(Boolean).join(' ')).filter(Boolean);
   if (full >= 0 || surname >= 0) return rows.slice(1).map(row => row[full >= 0 ? full : surname]).filter(Boolean);
   return rows.map(row => row.slice(0,2).filter(Boolean).join(' ')).filter(Boolean);
+}
+let excelReader;
+function loadExcelReader() {
+  excelReader ??= new Promise((resolve,reject) => {
+    const script = document.createElement('script');
+    const fail = () => {
+      script.remove();
+      reject(new Error('Le lecteur Excel est indisponible. Réessaie avec une connexion Internet.'));
+    };
+    script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.onload = () => globalThis.XLSX?.read ? resolve(globalThis.XLSX) : fail();
+    script.onerror = fail;
+    document.head.append(script);
+  }).catch(error => {
+    excelReader = undefined;
+    throw error;
+  });
+  return excelReader;
+}
+
+async function namesFromFile(file) {
+  if (!/\.xlsx?$/i.test(file.name)) return parseNames(await file.text());
+  const reader = await loadExcelReader();
+  try {
+    const bytes = await file.arrayBuffer();
+    const signature = new Uint8Array(bytes,0,Math.min(bytes.byteLength,4)).join(',');
+    if (!['80,75,3,4','208,207,17,224'].includes(signature) && !/^9,(0|2|4|8),/.test(signature)) {
+      throw new Error('Signature Excel inconnue');
+    }
+    const workbook = reader.read(bytes,{sheets:0});
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    return sheet ? namesFromRows(reader.utils.sheet_to_json(sheet,{header:1,defval:'',blankrows:false})) : [];
+  } catch {
+    throw new Error('Impossible de lire ce fichier Excel. Vérifie que le classeur s’ouvre et qu’il n’est pas protégé par un mot de passe.');
+  }
 }
 document.addEventListener('click',event => {
   const button = event.target.closest('button');
@@ -476,7 +517,7 @@ content.addEventListener('submit',async event => {
     try {
       const file = el('csv').files[0];
       const pasted = parseNames(el('names').value);
-      const fromFile = file ? parseNames(await file.text()) : [];
+      const fromFile = file ? await namesFromFile(file) : [];
       if (item !== current()) return;
       const normalize = name => name.trim().replace(/\s+/gu,' ').normalize('NFC');
       const existing = new Set(item.students.map(student => normalize(student.name).toLocaleLowerCase('fr')));
