@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Évaluations EPS</title>
+<style>
+:root{font:16px system-ui,sans-serif;color:#142d2a;background:#edf2f0;--accent:#086350;--line:#d7e3de;--muted:#4b625d}
+*{box-sizing:border-box}body{margin:0}header{background:#102e2a;color:#fff;padding:1.35rem max(1rem,calc((100vw - 1200px)/2));display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:1.45rem}h2{font-size:clamp(1.7rem,4vw,2.7rem);overflow-wrap:anywhere}h3{font-size:1.15rem}p,small{color:var(--muted)}main{max-width:1232px;margin:auto;padding:1.25rem 1rem 3rem}
+button,input,select,textarea{font:inherit;border:1px solid var(--line);border-radius:.6rem;padding:.65rem .8rem;background:#fff;color:inherit;min-height:44px}
+button{font-weight:650;cursor:pointer}button:hover{border-color:var(--accent)}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #399c87;outline-offset:2px}
+.toolbar,.actions,nav{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}.toolbar{margin-bottom:1rem}.toolbar select{flex:1;min-width:0}.hero,.panel,.card{background:white;border:1px solid var(--line);border-radius:1rem;padding:1.2rem}.hero{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1rem}.hero p{margin-top:.4rem}.metric{background:#e5f4ec;padding:.7rem 1rem;border-radius:.75rem;font-weight:700}
+nav{margin-bottom:1rem}nav button[aria-current=true]{background:#102e2a;color:white}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:1rem;margin-top:1rem}.stack{display:grid;gap:.9rem}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:.65rem .5rem;border-bottom:1px solid var(--line)}thead{background:#edf5f2}td input{width:6rem}td select{width:100%;min-width:5rem}th[scope=row]{min-width:9rem;overflow-wrap:anywhere}.score{white-space:nowrap;font-weight:750}.badge{display:inline-block;border-radius:.45rem;padding:.28rem .55rem;font-weight:700;min-width:4rem;text-align:center}.bar-row{display:flex;justify-content:space-between;align-items:center;gap:.5rem}.bar-row input{width:6.25rem}.warning{color:#8c3020;font-weight:650}.ok{color:#086350;font-weight:650}label{font-weight:600}textarea{width:100%;resize:vertical}.empty{padding:1.6rem 0}.header-actions button{background:transparent;color:#fff;border-color:#78948d}.header-actions button:hover{border-color:#fff}progress{width:100%;accent-color:var(--accent)}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>Évaluations EPS</h1><div class="actions header-actions"><button id="backup">Sauvegarder</button><button id="restore">Restaurer</button><input id="backup-file" type="file" accept=".json,application/json" hidden></div></header>
+<main>
+<div class="toolbar"><select id="history" aria-label="Choisir une évaluation"></select><button class="primary" id="new">+ Nouvelle évaluation</button></div>
+<section class="hero"><div><h2 id="title"></h2><p id="subtitle"></p></div><div class="metric" id="progress"></div></section>
+<nav aria-label="Rubriques"><button data-tab="scores">Saisie</button><button data-tab="scale">Barèmes</button><button data-tab="students">Élèves</button></nav>
+<p id="status" role="status"></p>
+<section class="panel" id="content"></section>
+</main>
+<script>
+'use strict';
+const levels = ['—','-','0-','0','0+','+','++','+++'];
+const participation = ['Niveau 1','Niveau 2','Niveau 3','Niveau 4'];
+const categories = [['individual','Individuel',levels],['collective','Collectif',levels],['participation','Participation',participation]];
+const colors = ['#f8cbca','#faddd7','#fce5cc','#f6e8ac','#e9edbc','#d5ecf4','#cce9d8','#aee0c3'];
+const key = 'evaluation-eps-v1';
+const el = id => document.getElementById(id);
+const content = el('content');
+const uid = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
+const points = new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2});
+const round = value => Math.round(value * 100) / 100;
+const total = values => round(values.reduce((sum,value) => sum + value,0));
+const safe = value => String(value).replace(/[&<>"']/g,char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
+const color = (index,count) => colors[Math.round(index * 7 / Math.max(1,count - 1))];
+const defaultScale = () => ({
+  individual:[0,0.5,1,2,3,4,5,6], collective:[0,0.5,1,2,3,4,5,6],
+  participation:[0,1,2,3], ranks:[{limit:1,points:5},{limit:3,points:4},{limit:6,points:3}], other:2
+});
+function createEvaluation(name, scale = defaultScale()) {
+  return {id:uid(),name,scale,students:[]};
+}
+function validScore(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 20;
+}
+function validRank(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+function validState(data) {
+  if (!data || !Array.isArray(data.evaluations) || !data.evaluations.length) return false;
+  const ids = new Set();
+  return data.evaluations.every(item => {
+    if (!item || typeof item.id !== 'string' || ids.has(item.id) || typeof item.name !== 'string') return false;
+    ids.add(item.id);
+    const scale = item.scale;
+    if (!scale || !categories.every(([field,,labels]) => Array.isArray(scale[field]) && scale[field].length === labels.length && scale[field].every(validScore))) return false;
+    if (!validScore(scale.other) || !Array.isArray(scale.ranks) || !scale.ranks.every((row,index) => row && validRank(row.limit) && validScore(row.points) && (!index || row.limit > scale.ranks[index-1].limit))) return false;
+    const students = new Set();
+    return Array.isArray(item.students) && item.students.every(student => {
+      if (!student || typeof student.id !== 'string' || students.has(student.id) || typeof student.name !== 'string') return false;
+      students.add(student.id);
+      return categories.every(([field,,labels]) => student[field] == null || (Number.isInteger(student[field]) && student[field] >= 0 && student[field] < labels.length))
+        && (student.rank == null || validRank(student.rank));
+    });
+  });
+}
+let state;
+try {
+  const stored = JSON.parse(localStorage.getItem(key));
+  if (validState(stored)) state = stored;
+} catch {}
+if (!state) {
+  const item = createEvaluation('Évaluation EPS');
+  state = {active:item.id,evaluations:[item]};
+}
+let tab = 'scores';
+const current = () => state.evaluations.find(item => item.id === state.active) || state.evaluations[0];
+function message(text,error = false) {
+  el('status').textContent = text;
+  el('status').className = text ? (error ? 'warning' : 'ok') + ' empty' : '';
+}
+function persist(text = '') {
+  try {
+    localStorage.setItem(key,JSON.stringify(state));
+    message(text);
+  } catch {
+    message('Enregistrement local impossible. Téléchargez une sauvegarde pour conserver votre travail.',true);
+  }
+}
+function maxima(scale) {
+  return [Math.max(...scale.individual),Math.max(...scale.collective),Math.max(scale.other,...scale.ranks.map(row => row.points)),Math.max(...scale.participation)];
+}
+function rankingPoints(scale,rank) {
+  return scale.ranks.find(row => rank <= row.limit)?.points ?? scale.other;
+}
+function complete(student,scale) {
+  return categories.every(([field]) => student[field] != null || Math.max(...scale[field]) === 0)
+    && (student.rank != null || Math.max(scale.other,...scale.ranks.map(row => row.points)) === 0);
+}
+function grade(student,scale) {
+  if (!complete(student,scale) || total(maxima(scale)) !== 20) return null;
+  const components = categories.map(([field]) => student[field] == null ? 0 : scale[field][student[field]]);
+  components.push(student.rank == null ? 0 : rankingPoints(scale,student.rank));
+  return total(components);
+}
+function paintHeader() {
+  const item = current();
+  el('title').textContent = item.name;
+  el('subtitle').textContent = item.students.length + (item.students.length === 1 ? ' élève' : ' élèves');
+  el('progress').textContent = item.students.filter(student => grade(student,item.scale) != null).length + ' / ' + item.students.length + ' notés';
+  el('history').innerHTML = state.evaluations.map(entry => '<option value="' + safe(entry.id) + '">' + safe(entry.name) + '</option>').join('');
+  el('history').value = item.id;
+}
+function levelSelect(student,field,labels) {
+  const selected = student[field];
+  const options = labels.map((label,index) => '<option value="' + index + '"' + (selected === index ? ' selected' : '') + '>' + label + '</option>');
+  const style = selected == null ? '' : ' style="background:' + color(selected,labels.length) + '"';
+  return '<select aria-label="' + categories.find(entry => entry[0] === field)[1] + ' – ' + safe(student.name) + '" data-field="' + field + '"' + style + '><option value="">Choisir</option>' + options.join('') + '</select>';
+}
+function scoreRow(student,scale) {
+  const gradeValue = grade(student,scale);
+  const rank = student.rank ?? '';
+  const rankScore = rank === '' ? '' : '<small> ' + points.format(rankingPoints(scale,rank)) + ' pt</small>';
+  return '<tr data-id="' + safe(student.id) + '"><th scope="row">' + safe(student.name) + '</th>'
+    + categories.slice(0,2).map(([field,,labels]) => '<td>' + levelSelect(student,field,labels) + '</td>').join('')
+    + '<td><input aria-label="Rang – ' + safe(student.name) + '" type="number" step="1" min="1" inputmode="numeric" data-field="rank" value="' + rank + '">' + rankScore + '</td>'
+    + '<td>' + levelSelect(student,'participation',participation) + '</td><td class="score">' + (gradeValue == null ? '—' : points.format(gradeValue) + ' / 20') + '</td></tr>';
+}
+function scores(item) {
+  const max = maxima(item.scale);
+  const warning = total(max) === 20 ? '' : '<p class="warning">Le barème totalise ' + points.format(total(max)) + ' points. Ajustez-le à 20 pour afficher les notes.</p>';
+  if (!item.students.length) return warning + '<div class="stack empty"><h3>Ajoutez votre liste d’élèves</h3><div><button class="primary" data-tab="students">Importer des élèves</button></div></div>';
+  return warning + '<div class="table-wrap"><table><thead><tr><th>Élève</th>'
+    + ['Individuel','Collectif','Résultat','Participation'].map((label,index) => '<th>' + label + '<br><small>/ ' + points.format(max[index]) + '</small></th>').join('')
+    + '<th>Note / 20</th></tr></thead><tbody>' + item.students.map(student => scoreRow(student,item.scale)).join('') + '</tbody></table></div>';
+}
+function pointInput(label,value,attributes = '') {
+  return '<input aria-label="' + safe(label) + '" type="number" min="0" max="20" step="0.01" inputmode="decimal" required value="' + value + '" ' + attributes + '>';
+}
+function rankRow(limit,score) {
+  return '<div class="bar-row rank-row"><label>Jusqu’au rang <input type="number" min="1" step="1" inputmode="numeric" required data-limit value="' + limit + '"></label>'
+    + pointInput('Points du palier',score,'data-rank-points') + '<button type="button" data-remove-rank aria-label="Retirer ce palier">×</button></div>';
+}
+function barèmes(item) {
+  const scale = item.scale;
+  const max = maxima(scale);
+  const boxes = categories.map(([field,label,labels]) =>
+    '<div class="card stack"><h3>' + label + ' <small>/ ' + points.format(Math.max(...scale[field])) + '</small></h3>'
+    + labels.map((level,index) => '<label class="bar-row"><span class="badge" style="background:' + color(index,labels.length) + '">' + level + '</span>'
+      + pointInput(label + ' ' + level,scale[field][index],'data-category="' + field + '"') + '</label>').join('') + '</div>');
+  boxes.splice(2,0,'<div class="card stack"><h3>Résultat <small>/ ' + points.format(max[2]) + '</small></h3>'
+    + '<p>Chaque palier s’applique jusqu’au rang indiqué, inclus. Les rangs suivants prennent les points du dernier champ.</p>'
+    + '<div id="ranks" class="stack">' + scale.ranks.map(row => rankRow(row.limit,row.points)).join('') + '</div>'
+    + '<button type="button" id="add-rank">+ Ajouter un palier</button><label class="bar-row">Rangs suivants' + pointInput('Points des rangs suivants',scale.other,'id="other"') + '</label></div>');
+  return '<form id="scale-form" class="stack"><div><h3>Points par niveau et par rang</h3><p>Le maximum de chaque catégorie compte dans le total du barème.</p></div>'
+    + '<div class="grid">' + boxes.join('') + '</div><div class="actions"><button class="primary">Enregistrer le barème</button><strong id="scale-total" aria-live="polite"></strong></div></form>';
+}
+function studentPage(item) {
+  return '<div class="grid"><form id="rename" class="stack"><h3>Nom de l’évaluation</h3><label for="evaluation-name">Intitulé</label>'
+    + '<input id="evaluation-name" required maxlength="120" value="' + safe(item.name) + '"><button>Renommer</button></form>'
+    + '<form id="import" class="stack"><h3>Importer des élèves</h3><label for="csv">Fichier CSV ou texte</label><input id="csv" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain">'
+    + '<label for="names">Ou collez une liste depuis Excel</label><textarea id="names" rows="4" placeholder="Nom, prénom ou un nom complet par ligne"></textarea><button class="primary">Ajouter à l’évaluation</button></form></div>'
+    + (item.students.length ? '<div class="table-wrap"><table><thead><tr><th>Élève</th><th>Action</th></tr></thead><tbody>'
+      + item.students.map(student => '<tr><th scope="row">' + safe(student.name) + '</th><td><button data-remove-student="' + safe(student.id) + '" aria-label="Retirer ' + safe(student.name) + '">Retirer</button></td></tr>').join('') + '</tbody></table></div>' : '');
+}
+function render() {
+  const item = current();
+  paintHeader();
+  document.querySelectorAll('nav button').forEach(button => button.setAttribute('aria-current',String(button.dataset.tab === tab)));
+  content.innerHTML = ({scores,scale:barèmes,students:studentPage})[tab](item);
+  if (tab === 'scale') previewScale();
+}
+function readScale() {
+  const scale = {ranks:[],other:el('other').valueAsNumber};
+  for (const [field] of categories) {
+    scale[field] = Array.from(content.querySelectorAll('[data-category="' + field + '"]'),input => input.valueAsNumber);
+  }
+  scale.ranks = Array.from(content.querySelectorAll('.rank-row'),row => ({
+    limit:row.querySelector('[data-limit]').valueAsNumber,
+    points:row.querySelector('[data-rank-points]').valueAsNumber
+  })).sort((a,b) => a.limit - b.limit);
+  return scale;
+}
+function previewScale() {
+  const combined = total(maxima(readScale()));
+  const output = el('scale-total');
+  output.textContent = Number.isFinite(combined) ? 'Total du barème ' + points.format(combined) + ' / 20' : 'Complétez tous les champs.';
+  output.className = combined === 20 ? 'ok' : 'warning';
+  const scale = readScale();
+  const maxRankPoints = Math.max(scale.other,...scale.ranks.map(row => row.points));
+  content.querySelectorAll('[data-rank-points],#other').forEach(input => {
+    const value = input.valueAsNumber;
+    input.style.background = maxRankPoints > 0 && Number.isFinite(value) && value >= 0
+      ? colors[Math.round(value / maxRankPoints * 7)] : '';
+  });
+}
+function parseNames(source) {
+  source = source.replace(/^\uFEFF/,'').trim();
+  if (!source) return [];
+  const firstLine = source.split(/\r?\n/,1)[0].replace(/"(?:[^"]|"")*"/g,'');
+  const delimiter = ['\t',';',','].find(char => firstLine.includes(char));
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i=0; i<source.length; i++) {
+    const char = source[i];
+    if (delimiter && char === '"' && (quoted || !field)) {
+      if (quoted && source[i+1] === '"') {field += '"'; i++;}
+      else quoted = !quoted;
+    } else if (!quoted && (char === delimiter || char === '\n' || char === '\r')) {
+      row.push(field.trim());
+      field = '';
+      if (char !== delimiter) {
+        rows.push(row);
+        row = [];
+        if (char === '\r' && source[i+1] === '\n') i++;
+      }
+    } else field += char;
+  }
+  if (quoted) throw new Error('Un champ du CSV contient des guillemets non fermés.');
+  rows.push([...row,field.trim()]);
+  const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const header = rows[0].map(normalize);
+  const surname = header.findIndex(value => ['nom','nom de famille'].includes(value));
+  const given = header.findIndex(value => ['prenom','prenoms'].includes(value));
+  const full = header.findIndex(value => ['eleve','nom complet','nom et prenom','nom prenom','prenom nom'].includes(value));
+  if (surname >= 0 && given >= 0) return rows.slice(1).map(row => [row[surname],row[given]].filter(Boolean).join(' ')).filter(Boolean);
+  if (full >= 0 || surname >= 0) return rows.slice(1).map(row => row[full >= 0 ? full : surname]).filter(Boolean);
+  return rows.map(row => row.slice(0,2).filter(Boolean).join(' ')).filter(Boolean);
+}
+document.addEventListener('click',event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.tab) {
+    tab = button.dataset.tab;
+    message('');
+    render();
+  }
+  if (button.id === 'new') {
+    const name = prompt('Nom de la nouvelle évaluation');
+    if (!name?.trim()) return;
+    const item = createEvaluation(name.trim().slice(0,120),JSON.parse(JSON.stringify(current().scale)));
+    state.evaluations.unshift(item);
+    state.active = item.id;
+    tab = 'students';
+    persist('Évaluation créée avec une copie du barème actuel.');
+    render();
+  }
+  if (button.id === 'add-rank') {
+    const limits = readScale().ranks.map(row => row.limit).filter(validRank);
+    el('ranks').insertAdjacentHTML('beforeend',rankRow(Math.max(0,...limits) + 1,0));
+    previewScale();
+  }
+  if (button.hasAttribute('data-remove-rank')) {
+    button.closest('.rank-row').remove();
+    previewScale();
+  }
+  if (button.dataset.removeStudent) {
+    const item = current();
+    const student = item.students.find(entry => entry.id === button.dataset.removeStudent);
+    if (!student || !confirm('Retirer ' + student.name + ' et ses notes de cette évaluation ?')) return;
+    item.students = item.students.filter(entry => entry !== student);
+    persist('Élève retiré.');
+    render();
+  }
+  if (button.id === 'backup') {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'evaluations-eps-sauvegarde.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  }
+  if (button.id === 'restore') el('backup-file').click();
+});
+content.addEventListener('input',event => {
+  if (event.target.closest('#scale-form')) previewScale();
+});
+document.addEventListener('change',async event => {
+  const input = event.target;
+  if (input.id === 'history') {
+    state.active = input.value;
+    persist();
+    render();
+    return;
+  }
+  if (input.id === 'backup-file' && input.files[0]) {
+    try {
+      const loaded = JSON.parse(await input.files[0].text());
+      if (!validState(loaded)) throw new Error('Fichier de sauvegarde invalide.');
+      if (confirm('Remplacer les évaluations enregistrées sur cet appareil par celles de la sauvegarde ?')) {
+        state = loaded;
+        tab = 'scores';
+        persist('Sauvegarde restaurée.');
+        render();
+      }
+    } catch {message('Impossible de lire cette sauvegarde.',true);}
+    input.value = '';
+    return;
+  }
+  const field = input.dataset.field;
+  const row = input.closest('tr[data-id]');
+  if (!field || !row) return;
+  const item = current();
+  const student = item.students.find(entry => entry.id === row.dataset.id);
+  if (field === 'rank' && (!input.validity.valid || (input.value && !validRank(input.valueAsNumber)))) {
+    input.value = student.rank ?? '';
+    message('Le rang doit être un nombre entier positif.',true);
+    return;
+  }
+  student[field] = input.value === '' ? null : Number(input.value);
+  const selectLabels = categories.find(entry => entry[0] === field)?.[2];
+  if (selectLabels) input.style.background = student[field] == null ? '' : color(student[field],selectLabels.length);
+  else {
+    input.parentElement.querySelector('small')?.remove();
+    if (student.rank != null) input.insertAdjacentHTML('afterend','<small> ' + points.format(rankingPoints(item.scale,student.rank)) + ' pt</small>');
+  }
+  const gradeValue = grade(student,item.scale);
+  row.querySelector('.score').textContent = gradeValue == null ? '—' : points.format(gradeValue) + ' / 20';
+  persist();
+  paintHeader();
+});
+content.addEventListener('submit',async event => {
+  event.preventDefault();
+  const item = current();
+  if (event.target.id === 'rename') {
+    const name = el('evaluation-name').value.trim();
+    if (!name) return message('Saisissez un nom pour l’évaluation.',true);
+    item.name = name;
+    persist('Évaluation renommée.');
+    render();
+  }
+  if (event.target.id === 'scale-form') {
+    const candidate = readScale();
+    const invalid = candidate.ranks.some((row,index) => !validRank(row.limit) || (index && row.limit === candidate.ranks[index-1].limit));
+    if (invalid) return message('Utilisez des rangs entiers positifs et différents pour chaque palier.',true);
+    item.scale = candidate;
+    const balanced = total(maxima(candidate)) === 20;
+    persist(balanced ? 'Barème enregistré. Les notes sont recalculées.' : 'Barème enregistré. Le total doit atteindre 20 points pour calculer les notes.');
+    render();
+  }
+  if (event.target.id === 'import') {
+    try {
+      const file = el('csv').files[0];
+      const pasted = parseNames(el('names').value);
+      const fromFile = file ? parseNames(await file.text()) : [];
+      if (item !== current()) return;
+      const normalize = name => name.trim().replace(/\s+/gu,' ').normalize('NFC');
+      const existing = new Set(item.students.map(student => normalize(student.name).toLocaleLowerCase('fr')));
+      let count = 0;
+      for (const raw of [...pasted,...fromFile]) {
+        const name = normalize(raw);
+        const identity = name.toLocaleLowerCase('fr');
+        if (existing.has(identity)) continue;
+        existing.add(identity);
+        item.students.push({id:uid(),name});
+        count++;
+      }
+      if (!count) return message('Aucun nouvel élève trouvé dans la liste.',true);
+      tab = 'scores';
+      persist(count + (count === 1 ? ' élève ajouté.' : ' élèves ajoutés.'));
+      render();
+    } catch (error) {message(error.message || 'Impossible de lire la liste.',true);}
+  }
+});
+render();
+</script>
+</body>
+</html>
