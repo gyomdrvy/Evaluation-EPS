@@ -143,16 +143,29 @@ function scoreRow(student,scale,maximum) {
 function normalizedScore(score,maximum) {
   return score == null ? '—' : scorePoints.format(score * 20 / maximum) + ' / 20';
 }
+const teamOrder = new Intl.Collator('fr',{numeric:true,sensitivity:'base'});
+
+function studentsForScores(item) {
+  if (item.scoreOrder !== 'team') return item.students;
+  return [...item.students].sort((a,b) => {
+    if (!a.team || !b.team) return Number(!a.team) - Number(!b.team);
+    return teamOrder.compare(a.team,b.team) || a.team.localeCompare(b.team,'fr');
+  });
+}
+
 function scores(item) {
   const max = maxima(item.scale);
   const maximum = total(max);
   const warning = maximum === 0 ? '<p class="warning">Attribue des points à au moins un domaine pour afficher les notes.</p>' : '';
   if (!item.students.length) return warning + '<div class="stack empty"><h3>Ajoutez votre liste d’élèves</h3><div><button class="primary" data-tab="students">Importer des élèves</button></div></div>';
-  return warning + '<div class="table-wrap"><table><thead><tr><th>Élève</th>'
+  const sortControl = '<div class="toolbar"><label for="score-order">Trier les élèves</label>'
+    + '<select id="score-order"><option value="list">Ordre de la liste</option><option value="team"'
+    + (item.scoreOrder === 'team' ? ' selected' : '') + '>Par équipe</option></select></div>';
+  return warning + sortControl + '<div class="table-wrap"><table><thead><tr><th>Élève</th>'
     + ['Individuel','Collectif','Résultat','Participation'].map((label,index) => '<th>' + label + '<br><small>/ ' + points.format(max[index]) + '</small></th>').join('')
     + '<th>' + (maximum === 20 ? 'Note' : 'Score brut') + ' / ' + points.format(maximum) + '</th>'
     + (maximum > 20 ? '<th>Note ramenée sur 20</th>' : '')
-    + '</tr></thead><tbody>' + item.students.map(student => scoreRow(student,item.scale,maximum)).join('') + '</tbody></table></div>';
+    + '</tr></thead><tbody>' + studentsForScores(item).map(student => scoreRow(student,item.scale,maximum)).join('') + '</tbody></table></div>';
 }
 function pointInput(label,value,attributes = '') {
   return '<input aria-label="' + safe(label) + '" type="number" min="0" max="20" step="any" inputmode="decimal" required value="' + value + '" ' + attributes + '>';
@@ -492,6 +505,13 @@ document.addEventListener('change',async event => {
   if (input.matches('[data-category],[data-rank-points],#other') && validScore(input.valueAsNumber)) {
     input.value = roundToTenth(input.valueAsNumber);
     previewScale();
+    return;
+  }
+  if (input.id === 'score-order') {
+    current().scoreOrder = input.value;
+    persist();
+    render();
+    el('score-order').focus();
     return;
   }
   if (input.id === 'history') {
