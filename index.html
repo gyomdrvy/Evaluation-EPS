@@ -19,7 +19,7 @@ nav{margin-bottom:1rem}nav button[aria-current=true]{background:#102e2a;color:wh
 <main>
 <div class="toolbar"><select id="history" aria-label="Choisir une évaluation"></select><button class="primary" id="new">+ Nouvelle évaluation</button></div>
 <section class="hero"><div><h2 id="title"></h2><p id="subtitle"></p></div><div class="metric" id="progress"></div></section>
-<nav aria-label="Rubriques"><button data-tab="scores">Saisie</button><button data-tab="scale">Barèmes</button><button data-tab="students">Élèves</button></nav>
+<nav aria-label="Rubriques"><button data-tab="scores">Saisie</button><button data-tab="scale">Barèmes</button><button data-tab="students">Élèves</button><button data-tab="teams">Équipes</button></nav>
 <p id="status" role="status"></p>
 <section class="panel" id="content"></section>
 </main>
@@ -62,12 +62,16 @@ function validState(data) {
     const scale = item.scale;
     if (!scale || !categories.every(([field,,labels]) => Array.isArray(scale[field]) && scale[field].length === labels.length && scale[field].every(validScore))) return false;
     if (!validScore(scale.other) || !Array.isArray(scale.ranks) || !scale.ranks.every((row,index) => row && validRank(row.limit) && validScore(row.points) && (!index || row.limit > scale.ranks[index-1].limit))) return false;
+    if (item.teams !== undefined && (!Array.isArray(item.teams)
+      || !item.teams.every(team => typeof team === 'string' && team.trim())
+      || new Set(item.teams).size !== item.teams.length)) return false;
     const students = new Set();
     return Array.isArray(item.students) && item.students.every(student => {
       if (!student || typeof student.id !== 'string' || students.has(student.id) || typeof student.name !== 'string') return false;
       students.add(student.id);
       return categories.every(([field,,labels]) => student[field] == null || (Number.isInteger(student[field]) && student[field] >= 0 && student[field] < labels.length))
-        && (student.rank == null || validRank(student.rank));
+        && (student.rank == null || validRank(student.rank))
+        && (student.team == null || (item.teams || []).includes(student.team));
     });
   });
 }
@@ -128,7 +132,8 @@ function scoreRow(student,scale,maximum) {
   const gradeValue = grade(student,scale);
   const rank = student.rank ?? '';
   const rankScore = rank === '' ? '' : '<small> ' + points.format(rankingPoints(scale,rank)) + ' pt</small>';
-  return '<tr data-id="' + safe(student.id) + '"><th scope="row">' + safe(student.name) + '</th>'
+  return '<tr data-id="' + safe(student.id) + '"><th scope="row">' + safe(student.name)
+    + (student.team ? '<br><small>' + safe(student.team) + '</small>' : '') + '</th>'
     + categories.slice(0,2).map(([field,,labels]) => '<td>' + levelSelect(student,field,labels) + '</td>').join('')
     + '<td><input aria-label="Rang – ' + safe(student.name) + '" type="number" step="1" min="1" inputmode="numeric" data-field="rank" value="' + rank + '">' + rankScore + '</td>'
     + '<td>' + levelSelect(student,'participation',participation) + '</td><td class="score">' + (gradeValue == null ? '—' : scorePoints.format(gradeValue) + ' / ' + points.format(maximum)) + '</td>'
@@ -211,11 +216,42 @@ function studentPage(item) {
     + (item.students.length ? '<div class="table-wrap"><table><thead><tr><th>Élève</th><th>Action</th></tr></thead><tbody>'
       + item.students.map(student => '<tr><th scope="row">' + safe(student.name) + '</th><td><button data-remove-student="' + safe(student.id) + '" aria-label="Retirer ' + safe(student.name) + '">Retirer</button></td></tr>').join('') + '</tbody></table></div>' : '');
 }
+function teamPage(item) {
+  const teams = item.teams || [];
+  const cards = teams.map(name => {
+    const members = item.students.filter(student => student.team === name);
+    const collectiveOptions = levels.map((level,index) => '<option value="' + index + '">' + level + '</option>').join('');
+    return '<form class="card stack" data-team-grade="' + safe(name) + '"><h3>' + safe(name) + '</h3>'
+      + '<p>' + (members.length ? members.map(student => safe(student.name)).join(', ') : 'Aucun élève dans cette équipe.') + '</p>'
+      + '<label class="bar-row">Niveau collectif<select name="collective" aria-label="Niveau collectif – ' + safe(name) + '"><option value="">Conserver</option>'
+      + collectiveOptions + '</select></label>'
+      + '<label class="bar-row">Classement<input name="rank" type="number" min="1" step="1" inputmode="numeric" placeholder="Conserver" aria-label="Rang – ' + safe(name) + '"></label>'
+      + '<button class="primary"' + (members.length ? '' : ' disabled') + '>Appliquer à l’équipe</button></form>';
+  });
+  const assignments = item.students.map(student => {
+    const options = teams.map(name => '<option value="' + safe(name) + '"' + (student.team === name ? ' selected' : '') + '>' + safe(name) + '</option>').join('');
+    return '<tr><th scope="row">' + safe(student.name) + '</th><td><select aria-label="Équipe – ' + safe(student.name)
+      + '" data-assign-team="' + safe(student.id) + '"><option value="">Sans équipe</option>' + options + '</select></td></tr>';
+  }).join('');
+  return '<div class="stack"><form id="create-team" class="actions"><label for="team-name">Nom de l’équipe</label>'
+    + '<input id="team-name" maxlength="60" required><button class="primary">Créer l’équipe</button></form>'
+    + (teams.length && assignments ? '<div class="table-wrap"><table><thead><tr><th>Élève</th><th>Équipe</th></tr></thead><tbody>'
+      + assignments + '</tbody></table></div>' : '')
+    + (!assignments ? '<p>Importe les élèves pour les répartir dans les équipes.</p><div><button data-tab="students">Importer des élèves</button></div>' : '')
+    + (cards.length ? '<h3>Notation par équipe</h3><p>Les champs renseignés remplacent les valeurs correspondantes pour tous les membres de l’équipe.</p><div class="grid">' + cards.join('') + '</div>' : '')
+    + '</div>';
+}
+function applyTeamGrade(members,collective,rank) {
+  for (const student of members) {
+    if (collective !== '') student.collective = Number(collective);
+    if (rank != null) student.rank = rank;
+  }
+}
 function render() {
   const item = current();
   paintHeader();
   document.querySelectorAll('nav button').forEach(button => button.setAttribute('aria-current',String(button.dataset.tab === tab)));
-  content.innerHTML = ({scores,scale:barèmes,students:studentPage})[tab](item);
+  content.innerHTML = ({scores,scale:barèmes,students:studentPage,teams:teamPage})[tab](item);
   if (tab === 'scale') previewScale();
 }
 function readScale() {
@@ -330,6 +366,17 @@ content.addEventListener('input',event => {
 });
 document.addEventListener('change',async event => {
   const input = event.target;
+  if (input.dataset.assignTeam) {
+    const item = current();
+    const student = item.students.find(entry => entry.id === input.dataset.assignTeam);
+    if (!student || (input.value && !item.teams?.includes(input.value))) return;
+    student.team = input.value || null;
+    persist();
+    render();
+    const assignments = content.querySelectorAll('[data-assign-team]');
+    Array.from(assignments).find(select => select.dataset.assignTeam === student.id)?.focus();
+    return;
+  }
   if (input.dataset.maximum) {
     applyMaximum(input);
     return;
@@ -382,6 +429,29 @@ document.addEventListener('change',async event => {
 content.addEventListener('submit',async event => {
   event.preventDefault();
   const item = current();
+  if (event.target.id === 'create-team') {
+    const name = el('team-name').value.trim();
+    if (!name) return message('Saisis un nom pour l’équipe.',true);
+    item.teams ??= [];
+    if (item.teams.some(team => team.toLocaleLowerCase('fr') === name.toLocaleLowerCase('fr'))) {
+      return message('Une équipe porte déjà ce nom.',true);
+    }
+    item.teams.push(name);
+    persist('Équipe créée.');
+    render();
+    return;
+  }
+  if (event.target.dataset.teamGrade) {
+    const members = item.students.filter(student => student.team === event.target.dataset.teamGrade);
+    const {collective,rank} = event.target.elements;
+    if (!members.length) return;
+    if (!collective.value && !rank.value) return message('Choisis un niveau collectif ou renseigne un rang.',true);
+    if (rank.value && !validRank(rank.valueAsNumber)) return message('Saisis un rang entier positif.',true);
+    applyTeamGrade(members,collective.value,rank.value ? rank.valueAsNumber : null);
+    persist('Notes appliquées à ' + members.length + (members.length === 1 ? ' élève.' : ' élèves.'));
+    render();
+    return;
+  }
   if (event.target.id === 'rename') {
     const name = el('evaluation-name').value.trim();
     if (!name) return message('Saisissez un nom pour l’évaluation.',true);
