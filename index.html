@@ -17,7 +17,7 @@ dialog{width:min(28rem,calc(100% - 2rem));border:1px solid var(--line);border-ra
 </style>
 </head>
 <body>
-<header><h1>Évaluations EPS</h1><div class="actions header-actions"><button id="refresh-app">Mettre à jour</button><button id="backup">Sauvegarder</button><button id="restore">Restaurer</button><input id="backup-file" type="file" accept=".json,application/json" hidden></div></header>
+<header><h1>Évaluations EPS</h1><div class="actions header-actions"><button id="refresh-app" hidden>Mettre à jour</button><button id="backup">Sauvegarder</button><button id="restore">Restaurer</button><input id="backup-file" type="file" accept=".json,application/json" hidden></div></header>
 <main>
 <div class="toolbar"><select id="history" aria-label="Choisir une évaluation"></select><button class="primary" id="new">+ Nouvelle évaluation</button></div>
 <section class="hero"><div><h2 id="title"></h2><p id="subtitle"></p></div><div class="metric" id="progress"></div></section>
@@ -28,6 +28,29 @@ dialog{width:min(28rem,calc(100% - 2rem));border:1px solid var(--line);border-ra
 </main>
 <script>
 'use strict';
+const appMarkup = document.head.innerHTML.trim() + document.body.innerHTML.trim();
+let checkingForUpdate = false;
+
+async function checkForUpdate() {
+  if (checkingForUpdate || document.hidden) return;
+  checkingForUpdate = true;
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('mise-a-jour');
+    url.hash = '';
+    const response = await fetch(url.href,{cache:'no-store',signal:globalThis.AbortSignal?.timeout?.(8000)});
+    if (!response.ok) return;
+    const latest = new DOMParser().parseFromString(await response.text(),'text/html');
+    if (!latest.getElementById('refresh-app') || !latest.getElementById('content')) return;
+    const latestMarkup = latest.head.innerHTML.trim() + latest.body.innerHTML.trim();
+    document.getElementById('refresh-app').hidden = latestMarkup === appMarkup;
+  } catch {
+    // Keep the last confirmed state when the network is unavailable.
+  } finally {
+    checkingForUpdate = false;
+  }
+}
+
 const levels = ['—','-','0-','0','0+','+','++','+++'];
 const participation = ['Niveau 1','Niveau 2','Niveau 3','Niveau 4'];
 const categories = [['individual','Individuel',levels],['collective','Collectif',levels],['participation','Participation',participation]];
@@ -815,6 +838,11 @@ content.addEventListener('submit',async event => {
   }
 });
 render();
+checkForUpdate();
+window.addEventListener('focus',checkForUpdate);
+window.addEventListener('online',checkForUpdate);
+document.addEventListener('visibilitychange',checkForUpdate);
+setInterval(checkForUpdate,5 * 60 * 1000);
 </script>
 </body>
 </html>
