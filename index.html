@@ -56,6 +56,24 @@ function validScore(value) {
 function validRank(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
+function validRanking(scale) {
+  return validScore(scale.other) && Array.isArray(scale.ranks)
+    && scale.ranks.every((row,index) => row && validRank(row.limit) && validScore(row.points)
+      && (!index || row.limit > scale.ranks[index-1].limit));
+}
+function validExtraCriteria(extra) {
+  if (extra === undefined) return true;
+  if (!Array.isArray(extra)) return false;
+  const ids = new Set();
+  return extra.every(criterion => {
+    if (!criterion || typeof criterion.field !== 'string' || !/^criterion-[a-z0-9-]+$/.test(criterion.field)
+      || ids.has(criterion.field) || typeof criterion.label !== 'string' || !criterion.label.trim()) return false;
+    ids.add(criterion.field);
+    if (criterion.type === 'rank') return validRanking(criterion);
+    const labels = criterion.type === 'levels' ? levels : criterion.type === 'participation' ? participation : null;
+    return labels && Array.isArray(criterion.values) && criterion.values.length === labels.length && criterion.values.every(validScore);
+  });
+}
 function validState(data) {
   if (!data || !Array.isArray(data.evaluations) || !data.evaluations.length) return false;
   const classes = data.classes === undefined ? [] : data.classes;
@@ -78,7 +96,7 @@ function validState(data) {
     ids.add(item.id);
     const scale = item.scale;
     if (!scale || !categories.every(([field,,labels]) => Array.isArray(scale[field]) && scale[field].length === labels.length && scale[field].every(validScore))) return false;
-    if (!validScore(scale.other) || !Array.isArray(scale.ranks) || !scale.ranks.every((row,index) => row && validRank(row.limit) && validScore(row.points) && (!index || row.limit > scale.ranks[index-1].limit))) return false;
+    if (!validRanking(scale) || !validExtraCriteria(scale.extra)) return false;
     if (item.teams !== undefined && (!Array.isArray(item.teams)
       || !item.teams.every(team => typeof team === 'string' && team.trim())
       || new Set(item.teams).size !== item.teams.length)) return false;
@@ -86,8 +104,10 @@ function validState(data) {
     return Array.isArray(item.students) && item.students.every(student => {
       if (!student || typeof student.id !== 'string' || students.has(student.id) || typeof student.name !== 'string') return false;
       students.add(student.id);
-      return categories.every(([field,,labels]) => student[field] == null || (Number.isInteger(student[field]) && student[field] >= 0 && student[field] < labels.length))
-        && (student.rank == null || validRank(student.rank))
+      return criteriaFor(scale).every(({field,labels}) => {
+        const value = student[field];
+        return value == null || (labels ? Number.isInteger(value) && value >= 0 && value < labels.length : validRank(value));
+      })
         && (student.team == null || (item.teams || []).includes(student.team));
     });
   });
@@ -128,21 +148,32 @@ function persist(text = '') {
     message('Enregistrement local impossible. Téléchargez une sauvegarde pour conserver votre travail.',true);
   }
 }
+function criteriaFor(scale) {
+  const criteria = categories.map(([field,label,labels]) => ({field,label,labels,values:scale[field]}));
+  criteria.splice(2,0,{field:'rank',label:'Résultat',ranks:scale.ranks,other:scale.other});
+  for (const criterion of scale.extra || []) {
+    criteria.push({...criterion,labels:criterion.type === 'rank' ? null : criterion.type === 'levels' ? levels : participation});
+  }
+  return criteria;
+}
+function criterionMaximum(criterion) {
+  return criterion.labels ? Math.max(...criterion.values) : Math.max(criterion.other,...criterion.ranks.map(row => row.points));
+}
 function maxima(scale) {
-  return [Math.max(...scale.individual),Math.max(...scale.collective),Math.max(scale.other,...scale.ranks.map(row => row.points)),Math.max(...scale.participation)];
+  return criteriaFor(scale).map(criterionMaximum);
 }
 function rankingPoints(scale,rank) {
   return scale.ranks.find(row => rank <= row.limit)?.points ?? scale.other;
 }
-function complete(student,scale) {
-  return categories.every(([field]) => student[field] != null || Math.max(...scale[field]) === 0)
-    && (student.rank != null || Math.max(scale.other,...scale.ranks.map(row => row.points)) === 0);
-}
 function grade(student,scale) {
-  if (!complete(student,scale) || total(maxima(scale)) === 0) return null;
-  const components = categories.map(([field]) => student[field] == null ? 0 : scale[field][student[field]]);
-  components.push(student.rank == null ? 0 : rankingPoints(scale,student.rank));
-  return total(components);
+  const criteria = criteriaFor(scale);
+  const max = criteria.map(criterionMaximum);
+  if (!total(max) || criteria.some(({field},index) => student[field] == null && max[index] > 0)) return null;
+  return total(criteria.map(criterion => {
+    const value = student[criterion.field];
+    if (value == null) return 0;
+    return criterion.labels ? criterion.values[value] : rankingPoints(criterion,value);
+  }));
 }
 function paintHeader() {
   const item = current();
@@ -159,21 +190,24 @@ function paintHeader() {
   el('history').innerHTML = grouped + (grouped && unassigned ? '<optgroup label="Sans classe">' + unassigned + '</optgroup>' : unassigned);
   el('history').value = item.id;
 }
-function levelSelect(student,field,labels) {
+function scoreInput(student,criterion) {
+  const {field,label,labels} = criterion;
   const selected = student[field];
-  const options = labels.map((label,index) => '<option value="' + index + '"' + (selected === index ? ' selected' : '') + '>' + label + '</option>');
+  const attributes = ' aria-label="' + safe(label + ' – ' + student.name) + '" data-field="' + field + '"';
+  if (!labels) {
+    return '<input type="number" step="1" min="1" inputmode="numeric"' + attributes + ' value="' + (selected ?? '') + '">'
+      + (selected == null ? '' : '<small> ' + points.format(rankingPoints(criterion,selected)) + ' pt</small>');
+  }
+  const options = labels.map((level,index) => '<option value="' + index + '"' + (selected === index ? ' selected' : '') + '>' + level + '</option>');
   const style = selected == null ? '' : ' style="background:' + color(selected,labels.length) + '"';
-  return '<select aria-label="' + categories.find(entry => entry[0] === field)[1] + ' – ' + safe(student.name) + '" data-field="' + field + '"' + style + '><option value="">Choisir</option>' + options.join('') + '</select>';
+  return '<select' + attributes + style + '><option value="">Choisir</option>' + options.join('') + '</select>';
 }
-function scoreRow(student,scale,maximum) {
+function scoreRow(student,scale,maximum,criteria) {
   const gradeValue = grade(student,scale);
-  const rank = student.rank ?? '';
-  const rankScore = rank === '' ? '' : '<small> ' + points.format(rankingPoints(scale,rank)) + ' pt</small>';
   return '<tr data-id="' + safe(student.id) + '"><th scope="row">' + safe(student.name)
     + (student.team ? '<br><small>' + safe(student.team) + '</small>' : '') + '</th>'
-    + categories.slice(0,2).map(([field,,labels]) => '<td>' + levelSelect(student,field,labels) + '</td>').join('')
-    + '<td><input aria-label="Rang – ' + safe(student.name) + '" type="number" step="1" min="1" inputmode="numeric" data-field="rank" value="' + rank + '">' + rankScore + '</td>'
-    + '<td>' + levelSelect(student,'participation',participation) + '</td><td class="score">' + (gradeValue == null ? '—' : scorePoints.format(gradeValue) + ' / ' + points.format(maximum)) + '</td>'
+    + criteria.map(criterion => '<td>' + scoreInput(student,criterion) + '</td>').join('')
+    + '<td class="score">' + (gradeValue == null ? '—' : scorePoints.format(gradeValue) + ' / ' + points.format(maximum)) + '</td>'
     + (maximum > 20 ? '<td class="score normalized-score">' + normalizedScore(gradeValue,maximum) + '</td>' : '') + '</tr>';
 }
 function normalizedScore(score,maximum) {
@@ -197,7 +231,8 @@ function classAverage(item,maximum) {
 }
 
 function scores(item) {
-  const max = maxima(item.scale);
+  const criteria = criteriaFor(item.scale);
+  const max = criteria.map(criterionMaximum);
   const maximum = total(max);
   const average = '<div class="toolbar"><div class="metric">Moyenne générale de la classe <strong id="class-average" aria-live="polite">'
     + classAverage(item,maximum) + '</strong></div></div>';
@@ -207,10 +242,10 @@ function scores(item) {
     + '<select id="score-order"><option value="list">Ordre de la liste</option><option value="team"'
     + (item.scoreOrder === 'team' ? ' selected' : '') + '>Par équipe</option></select></div>';
   return average + warning + sortControl + '<div class="table-wrap"><table><thead><tr><th>Élève</th>'
-    + ['Individuel','Collectif','Résultat','Participation'].map((label,index) => '<th>' + label + '<br><small>/ ' + points.format(max[index]) + '</small></th>').join('')
+    + criteria.map(({label},index) => '<th>' + safe(label) + '<br><small>/ ' + points.format(max[index]) + '</small></th>').join('')
     + '<th>' + (maximum === 20 ? 'Note' : 'Score brut') + ' / ' + points.format(maximum) + '</th>'
     + (maximum > 20 ? '<th>Note ramenée sur 20</th>' : '')
-    + '</tr></thead><tbody>' + studentsForScores(item).map(student => scoreRow(student,item.scale,maximum)).join('') + '</tbody></table></div>';
+    + '</tr></thead><tbody>' + studentsForScores(item).map(student => scoreRow(student,item.scale,maximum,criteria)).join('') + '</tbody></table></div>';
 }
 function pointInput(label,value,attributes = '') {
   return '<input aria-label="' + safe(label) + '" type="number" min="0" max="20" step="any" inputmode="decimal" required value="' + value + '" ' + attributes + '>';
@@ -219,17 +254,24 @@ function rankRow(limit,score) {
   return '<div class="bar-row rank-row"><label>Jusqu’au rang <input type="number" min="1" step="1" inputmode="numeric" required data-limit value="' + limit + '"></label>'
     + pointInput('Points du palier',score,'data-rank-points') + '<button type="button" data-remove-rank aria-label="Retirer ce palier">×</button></div>';
 }
-const scaleFields = ['individual','collective','result','participation'];
-
-function maximumInput(field,label,value) {
-  return '<label class="bar-row">Maximum' + pointInput('Maximum – ' + label,value,'data-maximum="' + field + '"') + '</label>';
+function scaleCard(criterion) {
+  const {field,label,labels,type} = criterion;
+  const title = type ? '<label>Intitulé<input data-criterion-title required maxlength="80" value="' + safe(label) + '"></label>'
+    : '<h3>' + safe(label) + '</h3>';
+  const maximum = '<label class="bar-row">Maximum' + pointInput('Maximum – ' + label,criterionMaximum(criterion),'data-maximum') + '</label>';
+  const fields = labels
+    ? labels.map((level,index) => '<label class="bar-row"><span class="badge" style="background:' + color(index,labels.length) + '">' + level + '</span>'
+      + pointInput(label + ' ' + level,criterion.values[index],'data-level-points') + '</label>').join('')
+    : '<p>Chaque palier s’applique jusqu’au rang indiqué, inclus.</p><div data-ranks class="stack">'
+      + criterion.ranks.map(row => rankRow(row.limit,row.points)).join('') + '</div>'
+      + '<button type="button" data-add-rank>+ Ajouter un palier</button><label class="bar-row">Rangs suivants'
+      + pointInput('Points des rangs suivants – ' + label,criterion.other,'data-other-points') + '</label>';
+  return '<div class="card stack" data-scale-card="' + field + '" data-kind="' + (type || '') + '">' + title + maximum + fields + '</div>';
 }
 
 function applyMaximum(input) {
-  const field = input.dataset.maximum;
-  const fields = field === 'result'
-    ? Array.from(content.querySelectorAll('[data-rank-points],#other'))
-    : Array.from(content.querySelectorAll('[data-category="' + field + '"]'));
+  const card = input.closest('[data-scale-card]');
+  const fields = Array.from(card.querySelectorAll('[data-level-points],[data-rank-points],[data-other-points]'));
   const currentPoints = fields.map(pointField => pointField.valueAsNumber);
   const oldMaximum = Math.max(...currentPoints);
   if (!currentPoints.every(validScore)) {
@@ -242,9 +284,11 @@ function applyMaximum(input) {
     return;
   }
   const newMaximum = roundToTenth(input.valueAsNumber);
-  const reference = oldMaximum > 0 ? currentPoints : field === 'result'
+  const defaults = defaultScale();
+  const fallback = card.querySelector('[data-ranks]')
     ? fields.map((_,position) => fields.length - position)
-    : defaultScale()[field];
+    : fields.length === levels.length ? defaults.individual : defaults.participation;
+  const reference = oldMaximum > 0 ? currentPoints : fallback;
   const referenceMaximum = Math.max(...reference);
   fields.forEach((pointField,index) => {
     pointField.value = roundToTenth(reference[index] * newMaximum / referenceMaximum);
@@ -254,18 +298,12 @@ function applyMaximum(input) {
 }
 
 function barèmes(item) {
-  const scale = item.scale;
-  const max = maxima(scale);
-  const boxes = categories.map(([field,label,labels]) =>
-    '<div class="card stack"><h3>' + label + '</h3>' + maximumInput(field,label,Math.max(...scale[field]))
-    + labels.map((level,index) => '<label class="bar-row"><span class="badge" style="background:' + color(index,labels.length) + '">' + level + '</span>'
-      + pointInput(label + ' ' + level,scale[field][index],'data-category="' + field + '"') + '</label>').join('') + '</div>');
-  boxes.splice(2,0,'<div class="card stack"><h3>Résultat</h3>' + maximumInput('result','Résultat',max[2])
-    + '<p>Chaque palier s’applique jusqu’au rang indiqué, inclus. Les rangs suivants prennent les points du dernier champ.</p>'
-    + '<div id="ranks" class="stack">' + scale.ranks.map(row => rankRow(row.limit,row.points)).join('') + '</div>'
-    + '<button type="button" id="add-rank">+ Ajouter un palier</button><label class="bar-row">Rangs suivants' + pointInput('Points des rangs suivants',scale.other,'id="other"') + '</label></div>');
   return '<form id="scale-form" class="stack"><div><h3>Points par niveau et par rang</h3><p>Les points de chaque niveau et de chaque palier sont arrondis au dixième.</p></div>'
-    + '<div class="grid">' + boxes.join('') + '</div><div class="actions"><button class="primary">Enregistrer le barème</button><strong id="scale-total" aria-live="polite"></strong></div></form>';
+    + '<div class="actions"><label for="criterion-type">Format du nouveau critère</label><select id="criterion-type">'
+    + '<option value="levels">8 niveaux (Individuel ou Collectif)</option><option value="rank">Classement (Résultat)</option>'
+    + '<option value="participation">4 niveaux (Participation)</option></select><button type="button" id="add-criterion">+ Ajouter un critère</button></div>'
+    + '<div class="grid" id="scale-cards">' + criteriaFor(item.scale).map(scaleCard).join('') + '</div>'
+    + '<div class="actions"><button class="primary">Enregistrer le barème</button><strong id="scale-total" aria-live="polite"></strong></div></form>';
 }
 function importForm(buttonText) {
   return '<form id="import" class="stack"><h3>Importer des élèves</h3><label for="csv">Fichier Excel, CSV ou texte</label><input id="csv" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain"><small>Pour Excel, place la liste sur la première feuille.</small>'
@@ -387,33 +425,41 @@ function render() {
   if (tab === 'scale') previewScale();
 }
 function readScale() {
-  const scale = {ranks:[],other:roundToTenth(el('other').valueAsNumber)};
-  for (const [field] of categories) {
-    scale[field] = Array.from(content.querySelectorAll('[data-category="' + field + '"]'),input => roundToTenth(input.valueAsNumber));
-  }
-  scale.ranks = Array.from(content.querySelectorAll('.rank-row'),row => ({
-    limit:row.querySelector('[data-limit]').valueAsNumber,
-    points:roundToTenth(row.querySelector('[data-rank-points]').valueAsNumber)
-  })).sort((a,b) => a.limit - b.limit);
+  const scale = {extra:[]};
+  content.querySelectorAll('[data-scale-card]').forEach(card => {
+    const field = card.dataset.scaleCard;
+    const type = card.dataset.kind;
+    const readPoints = input => roundToTenth(input.valueAsNumber);
+    const other = card.querySelector('[data-other-points]');
+    const settings = other ? {
+      other:readPoints(other),
+      ranks:Array.from(card.querySelectorAll('.rank-row'),row => ({
+        limit:row.querySelector('[data-limit]').valueAsNumber,
+        points:readPoints(row.querySelector('[data-rank-points]'))
+      })).sort((a,b) => a.limit - b.limit)
+    } : {values:Array.from(card.querySelectorAll('[data-level-points]'),readPoints)};
+    if (type) scale.extra.push({field,type,label:card.querySelector('[data-criterion-title]').value.trim(),...settings});
+    else if (other) Object.assign(scale,settings);
+    else scale[field] = settings.values;
+  });
   return scale;
 }
 function previewScale() {
-  const scale = readScale();
-  const max = maxima(scale);
-  scaleFields.forEach((field,index) => {
-    const input = content.querySelector('[data-maximum="' + field + '"]');
-    if (Number.isFinite(max[index])) input.value = max[index];
+  const displayed = criteriaFor(readScale());
+  const max = displayed.map(criterionMaximum);
+  content.querySelectorAll('[data-scale-card]').forEach((card,index) => {
+    const maximum = max[index];
+    if (Number.isFinite(maximum)) card.querySelector('[data-maximum]').value = maximum;
+    card.querySelectorAll('[data-rank-points],[data-other-points]').forEach(input => {
+      const value = input.valueAsNumber;
+      input.style.background = maximum > 0 && validScore(value)
+        ? colors[Math.round(Math.min(1,value / maximum) * 7)] : '';
+    });
   });
   const combined = total(max);
   const output = el('scale-total');
   output.textContent = Number.isFinite(combined) ? 'Total du barème : ' + points.format(combined) + ' points' : 'Complétez tous les champs.';
   output.className = combined > 0 ? 'ok' : 'warning';
-  const maxRankPoints = max[2];
-  content.querySelectorAll('[data-rank-points],#other').forEach(input => {
-    const value = input.valueAsNumber;
-    input.style.background = maxRankPoints > 0 && Number.isFinite(value) && value >= 0
-      ? colors[Math.round(value / maxRankPoints * 7)] : '';
-  });
 }
 function parseNames(source) {
   source = source.replace(/^\uFEFF/,'').trim();
@@ -546,9 +592,21 @@ document.addEventListener('click',event => {
     render();
     return;
   }
-  if (button.id === 'add-rank') {
-    const limits = readScale().ranks.map(row => row.limit).filter(validRank);
-    el('ranks').insertAdjacentHTML('beforeend',rankRow(Math.max(0,...limits) + 1,0));
+  if (button.id === 'add-criterion') {
+    const type = el('criterion-type').value;
+    const defaults = defaultScale();
+    const labels = type === 'rank' ? null : type === 'levels' ? levels : participation;
+    const settings = labels ? {values:type === 'levels' ? defaults.individual : defaults.participation}
+      : {ranks:defaults.ranks,other:defaults.other};
+    const cards = el('scale-cards');
+    cards.insertAdjacentHTML('beforeend',scaleCard({field:'criterion-' + uid(),label:'',type,labels,...settings}));
+    previewScale();
+    cards.lastElementChild.querySelector('[data-criterion-title]').focus();
+  }
+  if (button.hasAttribute('data-add-rank')) {
+    const ranks = button.closest('[data-scale-card]').querySelector('[data-ranks]');
+    const limits = Array.from(ranks.querySelectorAll('[data-limit]'),input => input.valueAsNumber).filter(validRank);
+    ranks.insertAdjacentHTML('beforeend',rankRow(Math.max(0,...limits) + 1,0));
     previewScale();
   }
   if (button.hasAttribute('data-remove-rank')) {
@@ -578,11 +636,11 @@ content.addEventListener('input',event => {
 });
 document.addEventListener('change',async event => {
   const input = event.target;
-  if (input.dataset.maximum) {
+  if (input.hasAttribute('data-maximum')) {
     applyMaximum(input);
     return;
   }
-  if (input.matches('[data-category],[data-rank-points],#other') && validScore(input.valueAsNumber)) {
+  if (input.matches('[data-level-points],[data-rank-points],[data-other-points]') && validScore(input.valueAsNumber)) {
     input.value = roundToTenth(input.valueAsNumber);
     previewScale();
     return;
@@ -631,17 +689,19 @@ document.addEventListener('change',async event => {
   if (!field || !row) return;
   const item = current();
   const student = item.students.find(entry => entry.id === row.dataset.id);
-  if (field === 'rank' && (!input.validity.valid || (input.value && !validRank(input.valueAsNumber)))) {
-    input.value = student.rank ?? '';
+  const criterion = criteriaFor(item.scale).find(entry => entry.field === field);
+  if (!criterion || !student) return;
+  if (!criterion.labels && (!input.validity.valid || (input.value && !validRank(input.valueAsNumber)))) {
+    input.value = student[field] ?? '';
     message('Le rang doit être un nombre entier positif.',true);
     return;
   }
   student[field] = input.value === '' ? null : Number(input.value);
-  const selectLabels = categories.find(entry => entry[0] === field)?.[2];
+  const selectLabels = criterion.labels;
   if (selectLabels) input.style.background = student[field] == null ? '' : color(student[field],selectLabels.length);
   else {
     input.parentElement.querySelector('small')?.remove();
-    if (student.rank != null) input.insertAdjacentHTML('afterend','<small> ' + points.format(rankingPoints(item.scale,student.rank)) + ' pt</small>');
+    if (student[field] != null) input.insertAdjacentHTML('afterend','<small> ' + points.format(rankingPoints(criterion,student[field])) + ' pt</small>');
   }
   const gradeValue = grade(student,item.scale);
   const maximum = total(maxima(item.scale));
@@ -720,8 +780,10 @@ content.addEventListener('submit',async event => {
   }
   if (event.target.id === 'scale-form') {
     const candidate = readScale();
-    const invalid = candidate.ranks.some((row,index) => !validRank(row.limit) || (index && row.limit === candidate.ranks[index-1].limit));
-    if (invalid) return message('Utilisez des rangs entiers positifs et différents pour chaque palier.',true);
+    if (candidate.extra.some(criterion => !criterion.label)) return message('Indique un intitulé pour chaque critère.',true);
+    if (!validRanking(candidate) || !validExtraCriteria(candidate.extra)) {
+      return message('Vérifie les points et utilise des rangs entiers positifs et différents dans chaque critère de classement.',true);
+    }
     item.scale = candidate;
     persist('Barème enregistré. Les notes sont recalculées.');
     render();
